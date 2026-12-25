@@ -1,27 +1,26 @@
 # Universal Database Customer Support Chatbot
 
-An AI customer-support chatbot that connects to any unseen PostgreSQL database, automatically introspects tables, columns, relationships, and representative values, and answers customer queries safely without hallucination.
+An AI customer-support API that connects to any unseen PostgreSQL database, introspects its schema at `/connect`, and answers customer questions accurately at `/chat` without hallucinating facts.
 
-## Architecture
+## Approach
 
-1. **Schema Introspector (`app/schema.py`)**: Reads `information_schema` and `pg_catalog` metadata (tables, primary/foreign keys, types, approximate row counts, low-cardinality distinct values, and safe sample rows) and caches per database connection string.
-2. **Conversation Memory (`app/memory.py`)**: Maintains per-session turns so short follow-ups (e.g. `"and in blue?"`) resolve against prior context.
-3. **LLM SQL & Grounding Pipeline (`app/llm.py`, `app/agent.py`)**:
-   - Rewrites follow-up/Hinglish/typo-laden customer messages into clear query intent.
-   - Generates read-only PostgreSQL `SELECT` queries grounded in the discovered schema.
-   - Retries with DB/validator feedback if a query fails.
-   - Produces strictly grounded customer answers—or triggers human handoff when the answer is not in the database.
-4. **SQL Safety Layer (`app/sql_safety.py`, `app/db.py`)**:
-   - Parses SQL via `sqlglot` AST to enforce single-statement `SELECT`/`WITH` queries only.
-   - Blocks DML/DDL, admin functions, and system tables.
-   - Injects/caps `LIMIT` and executes inside a `READ ONLY` transaction with `statement_timeout`.
+1. **Automatic Schema Discovery (`/connect`)**: Reads `information_schema` and `pg_catalog` to map tables, columns, primary/foreign keys, inferred `*_id` join keys, and low-cardinality distinct values. Non-PII reference tables (such as store rules or policies) are summarized compactly, while customer PII columns are masked from prompt samples.
+2. **Multi-Turn Memory**: Stores recent turns per `(source_id, session_id)` so short follow-ups (e.g., `"and in blue?"`, `"can I still cancel it?"`), typos, and Hinglish queries resolve cleanly.
+3. **Multi-Step SQL Investigation**: The agent runs up to 4 read-only PostgreSQL queries per turn—checking transactional records, business rule/policy tables, and alternative stores or variants when an item is out of stock or discontinued—and automatically repairs SQL errors or overly narrow filters.
+4. **SQL Guardrails**: Every generated query is AST-validated with `sqlglot` (single `SELECT`/`WITH` statement only, dangerous functions and system catalogs blocked, `LIMIT` enforced) and executed inside a PostgreSQL `READ ONLY` transaction with `statement_timeout`.
+5. **Zero-Hallucination Grounding & Human Handoff**: Answers are plain text (under 1,000 characters) grounded strictly in SQL results. Requests requiring refunds, disputes, other customers' private data, or missing information trigger `handoff: true`.
 
-## Setup
+## Run Locally
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate  # or .venv\Scripts\activate on Windows
 pip install -r requirements.txt
-cp .env.example .env
-uvicorn app.main:app --reload
+cp .env.example .env  # set GEMINI_API_KEY (or OPENROUTER_API_KEY)
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+## Load Practice Data & Evaluate
+
+```bash
+python scripts/load_excel.py case_files/grihasta_practice_data.xlsx --db-url "$DATABASE_URL" --schema-sql case_files/practice_schema.sql
+python scripts/eval_examples.py --db-url "$DATABASE_URL" --in-process --judge
 ```

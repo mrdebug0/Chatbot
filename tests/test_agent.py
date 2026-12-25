@@ -1,4 +1,4 @@
-"""Unit tests for SupportAgent orchestration, retries, memory, and handoff."""
+"""Unit tests for SupportAgent multi-step SQL investigation, memory, and handoff."""
 
 import asyncio
 import time
@@ -6,7 +6,7 @@ from typing import TypeVar
 
 from pydantic import BaseModel
 
-from app.agent import GroundedAnswer, SQLPlan, SQLRepair, SupportAgent
+from app.agent import AgentStep, SupportAgent
 from app.config import Settings
 from app.db import DatabaseExecutionError, QueryResult, dsn_fingerprint
 from app.memory import ConversationMemory
@@ -81,7 +81,7 @@ def _sample_schema() -> DatabaseSchema:
 
 
 def test_agent_retries_failed_sql_and_answers_from_db():
-    settings = Settings(gemini_api_key="test-key", max_sql_retries=2)
+    settings = Settings(gemini_api_key="test-key", max_sql_steps=4)
     db = FakeDBManager(
         [
             DatabaseExecutionError('column "cost" does not exist'),
@@ -95,18 +95,20 @@ def test_agent_retries_failed_sql_and_answers_from_db():
     )
     llm = FakeLLMClient(
         [
-            SQLPlan(
+            AgentStep(
                 standalone_question="What is the price of the blue sofa?",
-                action="query_db",
+                action="run_sql",
                 sql="SELECT name, cost FROM products WHERE color ILIKE '%blue%'",
             ),
-            SQLRepair(
-                can_retry=True,
+            AgentStep(
+                standalone_question="What is the price of the blue sofa?",
+                action="run_sql",
                 sql="SELECT name, price, stock FROM products WHERE color ILIKE '%blue%'",
             ),
-            GroundedAnswer(
-                needs_human_handoff=False,
-                answer="The Cloud Sofa in blue is priced at 19999 and 4 are in stock.",
+            AgentStep(
+                standalone_question="What is the price of the blue sofa?",
+                action="respond",
+                answer="The Cloud Sofa in blue is Rs 19,999 and 4 are in stock.",
             ),
         ]
     )
@@ -122,7 +124,7 @@ def test_agent_retries_failed_sql_and_answers_from_db():
     )
 
     assert res.handoff is False
-    assert "19999" in res.answer
+    assert "19,999" in res.answer
     assert len(res.sql_queries) == 2
 
 
@@ -131,10 +133,10 @@ def test_agent_handoff_when_not_in_schema():
     db = FakeDBManager([])
     llm = FakeLLMClient(
         [
-            SQLPlan(
-                standalone_question="What is your return policy?",
+            AgentStep(
+                standalone_question="What is the delivery time to Shimla?",
                 action="handoff",
-                reply_if_no_query="I don't have store policy details in our records. Connecting you to a human agent.",
+                answer="I don't have delivery timelines for Shimla in our system. Let me connect you with a human team member.",
             )
         ]
     )
@@ -143,7 +145,7 @@ def test_agent_handoff_when_not_in_schema():
     res = asyncio.run(
         agent.answer_message(
             db_url="postgresql://localhost/test",
-            message="What is your 30-day return policy?",
+            message="What is the delivery time to Shimla?",
             session_id="s2",
         )
     )
@@ -172,18 +174,26 @@ def test_agent_passes_conversation_history_for_followup():
     )
     llm = FakeLLMClient(
         [
-            SQLPlan(
+            AgentStep(
                 standalone_question="Do you have sofas?",
-                action="query_db",
+                action="run_sql",
                 sql="SELECT name, color, price FROM products WHERE name ILIKE '%sofa%'",
             ),
-            GroundedAnswer(needs_human_handoff=False, answer="Yes, Cloud Sofa in walnut is 18500."),
-            SQLPlan(
+            AgentStep(
+                standalone_question="Do you have sofas?",
+                action="respond",
+                answer="Yes, Cloud Sofa in walnut is Rs 18,500.",
+            ),
+            AgentStep(
                 standalone_question="Do you have the sofa in blue?",
-                action="query_db",
+                action="run_sql",
                 sql="SELECT name, color, price FROM products WHERE name ILIKE '%sofa%' AND color ILIKE '%blue%'",
             ),
-            GroundedAnswer(needs_human_handoff=False, answer="Yes, Cloud Sofa in blue is 19999."),
+            AgentStep(
+                standalone_question="Do you have the sofa in blue?",
+                action="respond",
+                answer="Yes, Cloud Sofa in blue is Rs 19,999.",
+            ),
         ]
     )
     memory = ConversationMemory()
@@ -193,5 +203,5 @@ def test_agent_passes_conversation_history_for_followup():
     res2 = asyncio.run(agent.answer_message(db_url="postgresql://localhost/test", message="and in blue?", session_id="s3"))
 
     assert res2.handoff is False
-    assert "19999" in res2.answer
+    assert "19,999" in res2.answer
     assert "sofas?" in llm.prompts[2]
