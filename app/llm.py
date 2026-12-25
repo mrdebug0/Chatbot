@@ -197,6 +197,15 @@ class OpenAICompatibleLLMClient:
                                     await asyncio.sleep(wait_s)
                                     continue
                                 break
+                            if resp.status_code in (400, 413) and model != candidate_models[-1]:
+                                logger.warning(
+                                    "HTTP %d on model %s (%s); trying fallback.",
+                                    resp.status_code,
+                                    model,
+                                    resp.text[:160],
+                                )
+                                last_exc = httpx.HTTPStatusError(str(resp.status_code), request=resp.request, response=resp)
+                                break
                             resp.raise_for_status()
                             data = resp.json()
                             self._key_idx = idx
