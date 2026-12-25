@@ -1,4 +1,4 @@
-"""LLM provider abstraction supporting Google Gemini (Interactions API) and OpenRouter."""
+"""LLM provider abstraction supporting Google Gemini, OpenRouter, OpenAI, Groq, and OpenAI-compatible APIs."""
 
 from __future__ import annotations
 
@@ -51,14 +51,21 @@ def _extract_json_text(raw: str) -> str:
     return text
 
 
+def _split_keys(raw_keys: str) -> list[str]:
+    return [k.strip() for k in raw_keys.split(",") if k.strip()]
+
+
 class GeminiLLMClient:
     """Async Gemini client backed by the official google-genai Interactions API."""
 
     def __init__(self, settings: Settings) -> None:
-        if not settings.gemini_api_key:
-            raise LLMError("GEMINI_API_KEY is not configured.")
-        self._client = genai.Client(api_key=settings.gemini_api_key)
-        self._default_model = settings.gemini_model
+        raw = settings.gemini_api_key or settings.llm_api_key
+        keys = _split_keys(raw)
+        if not keys:
+            raise LLMError("GEMINI_API_KEY (or LLM_API_KEY) is not configured.")
+        self._clients = [genai.Client(api_key=k) for k in keys]
+        self._key_idx = 0
+        self._default_model = settings.llm_model or settings.gemini_model
         self._timeout = settings.llm_timeout_seconds
 
     async def generate_structured(
@@ -71,43 +78,55 @@ class GeminiLLMClient:
         thinking_level: str = "low",
     ) -> T:
         model = model_override or self._default_model
-        try:
-            interaction = await self._client.aio.interactions.create(
-                model=model,
-                input=prompt,
-                system_instruction=system_instruction,
-                store=False,
-                generation_config={"thinking_level": thinking_level},
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": response_model.model_json_schema(),
-                },
-                timeout=self._timeout,
-            )
-        except Exception as exc:
-            raise LLMError(f"Gemini API request failed: {exc}") from exc
+        last_exc: Exception | None = None
+        total_keys = len(self._clients)
 
-        raw_text = getattr(interaction, "output_text", None) or ""
-        if not raw_text:
-            raise LLMError("Gemini API returned empty output_text.")
+        for offset in range(total_keys):
+            idx = (self._key_idx + offset) % total_keys
+            client = self._clients[idx]
+            try:
+                interaction = await client.aio.interactions.create(
+                    model=model,
+                    input=prompt,
+                    system_instruction=system_instruction,
+                    store=False,
+                    generation_config={"thinking_level": thinking_level},
+                    response_format={
+                        "type": "text",
+                        "mime_type": "application/json",
+                        "schema": response_model.model_json_schema(),
+                    },
+                    timeout=self._timeout,
+                )
+                self._key_idx = idx
+                raw_text = getattr(interaction, "output_text", None) or ""
+                if not raw_text:
+                    raise LLMError("Gemini API returned empty output_text.")
+                return response_model.model_validate_json(_extract_json_text(raw_text))
+            except LLMError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                msg = str(exc).lower()
+                if total_keys > 1 and ("429" in msg or "quota" in msg or "rate" in msg or "resource_exhausted" in msg):
+                    logger.warning("Gemini key slot %d rate-limited; rotating to next key.", idx)
+                    continue
+                raise LLMError(f"Gemini API request failed: {exc}") from exc
 
-        try:
-            return response_model.model_validate_json(_extract_json_text(raw_text))
-        except Exception as exc:
-            raise LLMError(f"Failed to parse Gemini JSON output: {exc}") from exc
+        raise LLMError(f"All Gemini API keys failed: {last_exc}")
 
 
-class OpenRouterLLMClient:
-    """Async OpenRouter client using OpenAI-compatible chat completions."""
+class OpenAICompatibleLLMClient:
+    """Async client for OpenRouter, OpenAI, Groq, or any OpenAI-compatible chat completions API."""
 
-    def __init__(self, settings: Settings) -> None:
-        if not settings.openrouter_api_key:
-            raise LLMError("OPENROUTER_API_KEY is not configured.")
-        self._api_key = settings.openrouter_api_key
-        self._default_model = settings.openrouter_model
-        self._base_url = settings.openrouter_base_url.rstrip("/")
-        self._timeout = settings.llm_timeout_seconds
+    def __init__(self, *, api_keys: list[str], model: str, base_url: str, timeout: float) -> None:
+        if not api_keys:
+            raise LLMError("API key is not configured for OpenAI-compatible provider.")
+        self._api_keys = api_keys
+        self._key_idx = 0
+        self._default_model = model
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout
 
     async def generate_structured(
         self,
@@ -118,7 +137,7 @@ class OpenRouterLLMClient:
         model_override: str | None = None,
         thinking_level: str = "low",
     ) -> T:
-        del thinking_level  # OpenRouter generic chat endpoint does not use Gemini thinking_level
+        del thinking_level
         model = model_override or self._default_model
         schema_json = json.dumps(response_model.model_json_schema(), indent=2)
         sys_msg = (
@@ -134,31 +153,82 @@ class OpenRouterLLMClient:
                 {"role": "user", "content": prompt},
             ],
         }
-        headers = {
-            "Authorization": f"Bearer {self._api_key}",
-            "Content-Type": "application/json",
-        }
-        try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                resp = await client.post(
-                    f"{self._base_url}/chat/completions",
-                    headers=headers,
-                    json=payload,
-                )
-                resp.raise_for_status()
-                data = resp.json()
-        except Exception as exc:
-            raise LLMError(f"OpenRouter request failed: {exc}") from exc
 
-        try:
-            raw_text = data["choices"][0]["message"]["content"]
-            return response_model.model_validate_json(_extract_json_text(raw_text))
-        except Exception as exc:
-            raise LLMError(f"Failed to parse OpenRouter JSON output: {exc}") from exc
+        last_exc: Exception | None = None
+        total_keys = len(self._api_keys)
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
+            for offset in range(total_keys):
+                idx = (self._key_idx + offset) % total_keys
+                headers = {
+                    "Authorization": f"Bearer {self._api_keys[idx]}",
+                    "Content-Type": "application/json",
+                }
+                try:
+                    resp = await client.post(
+                        f"{self._base_url}/chat/completions",
+                        headers=headers,
+                        json=payload,
+                    )
+                    if resp.status_code == 429 and total_keys > 1:
+                        logger.warning("API key slot %d rate-limited (429); rotating.", idx)
+                        last_exc = httpx.HTTPStatusError("429", request=resp.request, response=resp)
+                        continue
+                    resp.raise_for_status()
+                    data = resp.json()
+                    self._key_idx = idx
+                    raw_text = data["choices"][0]["message"]["content"]
+                    return response_model.model_validate_json(_extract_json_text(raw_text))
+                except Exception as exc:
+                    last_exc = exc
+                    if offset < total_keys - 1 and "429" in str(exc):
+                        continue
+                    raise LLMError(f"LLM API request failed: {exc}") from exc
+
+        raise LLMError(f"All API keys failed: {last_exc}")
 
 
 def build_llm_client(settings: Settings) -> LLMClient:
     """Create the configured LLM client."""
-    if settings.llm_provider == "openrouter":
-        return OpenRouterLLMClient(settings)
-    return GeminiLLMClient(settings)
+    provider = settings.llm_provider
+    if provider == "gemini":
+        return GeminiLLMClient(settings)
+
+    if provider == "openrouter":
+        keys = _split_keys(settings.openrouter_api_key or settings.llm_api_key)
+        model = settings.llm_model or settings.openrouter_model
+        base_url = settings.llm_base_url or settings.openrouter_base_url
+        return OpenAICompatibleLLMClient(
+            api_keys=keys,
+            model=model,
+            base_url=base_url,
+            timeout=settings.llm_timeout_seconds,
+        )
+
+    if provider == "openai":
+        keys = _split_keys(settings.llm_api_key)
+        return OpenAICompatibleLLMClient(
+            api_keys=keys,
+            model=settings.llm_model or "gpt-4o-mini",
+            base_url=settings.llm_base_url or "https://api.openai.com/v1",
+            timeout=settings.llm_timeout_seconds,
+        )
+
+    if provider == "groq":
+        keys = _split_keys(settings.llm_api_key)
+        return OpenAICompatibleLLMClient(
+            api_keys=keys,
+            model=settings.llm_model or "llama-3.3-70b-versatile",
+            base_url=settings.llm_base_url or "https://api.groq.com/openai/v1",
+            timeout=settings.llm_timeout_seconds,
+        )
+
+    # openai_compatible
+    keys = _split_keys(settings.llm_api_key)
+    if not settings.llm_base_url or not settings.llm_model:
+        raise LLMError("LLM_BASE_URL and LLM_MODEL are required for llm_provider='openai_compatible'.")
+    return OpenAICompatibleLLMClient(
+        api_keys=keys,
+        model=settings.llm_model,
+        base_url=settings.llm_base_url,
+        timeout=settings.llm_timeout_seconds,
+    )

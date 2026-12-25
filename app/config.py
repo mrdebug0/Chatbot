@@ -15,7 +15,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    llm_provider: Literal["gemini", "openrouter"] = "gemini"
+    llm_provider: Literal["gemini", "openrouter", "openai", "groq", "openai_compatible"] = "gemini"
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-helium"
@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     openrouter_model: str = "google/gemini-2.5-flash"
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
+
+    llm_api_key: str = ""
+    llm_model: str = ""
+    llm_base_url: str = ""
 
     database_url: str = ""
 
