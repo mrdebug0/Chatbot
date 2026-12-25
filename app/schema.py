@@ -143,74 +143,72 @@ class DatabaseSchema:
         return inferred[:30]
 
     def to_prompt_text(self, max_tables: int = 40) -> str:
-        """Render a concise, LLM-friendly schema summary with types, FKs, and sample values."""
+        """Render a compact, token-efficient schema summary with FKs and sample values."""
         lines: list[str] = []
         if not self.tables:
             return "No user tables found in this database."
 
-        schemas_present = sorted({t.schema_name for t in self.tables})
-        lines.append(f"Schemas: {', '.join(schemas_present)}")
-        lines.append(f"Total tables/views: {len(self.tables)}")
-
         if self.foreign_keys:
-            lines.append("\nRelationships (Foreign Keys):")
-            for fk in self.foreign_keys:
-                lines.append(
-                    f"- {fk.source_table}.{fk.source_column} -> {fk.target_table}.{fk.target_column}"
-                )
+            lines.append("FKs: " + "; ".join(
+                f"{fk.source_table}.{fk.source_column}->{fk.target_table}.{fk.target_column}"
+                for fk in self.foreign_keys
+            ))
         inferred = self.infer_relationships()
         if inferred:
-            lines.append("\nLikely Join Keys (inferred from column names):")
-            for rel in inferred:
-                lines.append(f"- {rel}")
+            lines.append("Inferred joins: " + "; ".join(inferred))
 
         lines.append("\nTables:")
         for table in self.tables[:max_tables]:
-            kind = "VIEW" if "VIEW" in table.table_type.upper() else "TABLE"
+            kind = "VIEW" if "VIEW" in table.table_type.upper() else "T"
             if table.approx_rows > 0:
-                row_label = f"~{table.approx_rows} rows"
+                row_label = f"~{table.approx_rows}r"
             elif table.sample_rows:
                 row_label = "populated"
             else:
-                row_label = "empty or stats unavailable"
-            lines.append(f"\n[{kind}] {table.qualified_name} ({row_label})")
+                row_label = "empty/unknown"
+            col_parts: list[str] = []
             for col in table.columns:
-                flags: list[str] = []
-                if col.is_primary_key:
-                    flags.append("PK")
-                if col.foreign_key_target:
-                    flags.append(f"FK->{col.foreign_key_target}")
-                if not col.is_nullable:
-                    flags.append("NOT NULL")
-                flag_str = f" [{', '.join(flags)}]" if flags else ""
                 type_str = col.udt_name if col.data_type == "USER-DEFINED" else col.data_type
-                line = f"  - {col.name}: {type_str}{flag_str}"
-                if col.distinct_values:
-                    vals = ", ".join(repr(v) for v in col.distinct_values[:15])
-                    line += f" | values: {vals}"
-                lines.append(line)
+                type_str = (
+                    type_str.replace("character varying", "varchar")
+                    .replace("timestamp without time zone", "timestamp")
+                    .replace("double precision", "float8")
+                )
+                tags: list[str] = []
+                if col.is_primary_key:
+                    tags.append("PK")
+                if col.foreign_key_target:
+                    tags.append(f"FK->{col.foreign_key_target}")
+                tag_str = f" [{' '.join(tags)}]" if tags else ""
+                part = f"{col.name}({type_str}{tag_str})"
+                if col.distinct_values and not table.is_small_reference:
+                    vals = ",".join(repr(v) for v in col.distinct_values[:12])
+                    part += f"[{vals}]"
+                col_parts.append(part)
+
+            lines.append(f"[{kind}] {table.qualified_name} ({row_label}): " + ", ".join(col_parts))
 
             if table.sample_rows:
                 if table.is_small_reference:
-                    lines.append("  Reference rows:")
                     for row in table.sample_rows[:12]:
-                        compact = {
-                            k: _truncate_sample(v, 240) if v is not None else None
+                        vals_str = ", ".join(
+                            f"{k}={_truncate_sample(v, 200)}"
                             for k, v in row.items()
-                        }
-                        lines.append(f"    {compact}")
+                            if v is not None
+                        )
+                        lines.append(f"  ref: {vals_str}")
                 else:
-                    lines.append("  Sample rows:")
-                    for row in table.sample_rows[:2]:
-                        compact = {
-                            k: _truncate_sample(v, 60) if v is not None else None
-                            for k, v in row.items()
-                        }
-                        lines.append(f"    {compact}")
+                    row = table.sample_rows[0]
+                    vals_str = ", ".join(
+                        f"{k}={_truncate_sample(v, 45)}"
+                        for k, v in row.items()
+                        if v is not None
+                    )
+                    lines.append(f"  ex: {vals_str}")
 
         if len(self.tables) > max_tables:
             remaining = [t.qualified_name for t in self.tables[max_tables:]]
-            lines.append(f"\nAdditional tables omitted for brevity: {', '.join(remaining)}")
+            lines.append(f"\nMore tables: {', '.join(remaining)}")
 
         return "\n".join(lines)
 

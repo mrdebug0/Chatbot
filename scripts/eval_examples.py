@@ -50,11 +50,16 @@ async def run_eval(
     base_url: str | None,
     in_process: bool,
     use_judge: bool,
+    delay_seconds: float,
+    limit: int | None,
 ) -> int:
     examples = json.loads(examples_path.read_text(encoding="utf-8"))
+    if limit is not None:
+        examples = examples[:limit]
     settings = get_settings()
     judge = build_llm_client(settings) if use_judge else None
 
+    app = None
     if in_process:
         app = create_app(settings)
         transport = httpx.ASGITransport(app=app)
@@ -67,88 +72,95 @@ async def run_eval(
     max_points = 0
     contract_failures = 0
 
-    async with client_cm as client:
-        t0 = time.perf_counter()
-        conn_resp = await client.post("/connect", json={"db_url": db_url})
-        conn_elapsed = time.perf_counter() - t0
-        if conn_resp.status_code != 200:
-            print(f"[FAIL] /connect returned {conn_resp.status_code}: {conn_resp.text}")
-            return 1
-        conn_data = conn_resp.json()
-        source_id = conn_data.get("source_id")
-        if not isinstance(source_id, str) or not source_id:
-            print(f"[FAIL] Invalid /connect response: {conn_data}")
-            return 1
-        print(f"[OK] /connect -> source_id={source_id} ({conn_elapsed:.2f}s)\n")
+    try:
+        async with client_cm as client:
+            t0 = time.perf_counter()
+            conn_resp = await client.post("/connect", json={"db_url": db_url})
+            conn_elapsed = time.perf_counter() - t0
+            if conn_resp.status_code != 200:
+                print(f"[FAIL] /connect returned {conn_resp.status_code}: {conn_resp.text}")
+                return 1
+            conn_data = conn_resp.json()
+            source_id = conn_data.get("source_id")
+            if not isinstance(source_id, str) or not source_id:
+                print(f"[FAIL] Invalid /connect response: {conn_data}")
+                return 1
+            print(f"[OK] /connect -> source_id={source_id} ({conn_elapsed:.2f}s)\n")
 
-        for item in examples:
-            no = item["no"]
-            session_id = item["session_id"]
-            msg = item["message"]
-            expected = item["expected_answer"]
-            exp_handoff = bool(item["handoff"])
-            max_points += 1 if exp_handoff else 2
+            for item in examples:
+                no = item["no"]
+                session_id = item["session_id"]
+                msg = item["message"]
+                expected = item["expected_answer"]
+                exp_handoff = bool(item["handoff"])
+                max_points += 1 if exp_handoff else 2
 
-            t_start = time.perf_counter()
-            resp = await client.post(
-                "/chat",
-                json={"source_id": source_id, "session_id": session_id, "message": msg},
-            )
-            elapsed = time.perf_counter() - t_start
-
-            if resp.status_code != 200:
-                contract_failures += 1
-                print(f"#{no:02d} [HTTP {resp.status_code}] ({elapsed:.2f}s) {msg}")
-                continue
-
-            data = resp.json()
-            answer = data.get("answer")
-            handoff = data.get("handoff")
-
-            issues: list[str] = []
-            if set(data.keys()) != {"answer", "handoff"}:
-                issues.append(f"unexpected keys {list(data.keys())}")
-            if not isinstance(answer, str) or not answer:
-                issues.append("answer must be non-empty str")
-            elif len(answer) > 1000:
-                issues.append(f"answer len {len(answer)} > 1000")
-            if isinstance(answer, str) and ("**" in answer or "```" in answer):
-                issues.append("markdown detected in answer")
-            if not isinstance(handoff, bool):
-                issues.append(f"handoff is not bool: {type(handoff).__name__}")
-            if elapsed >= 30.0:
-                issues.append(f"timeout {elapsed:.2f}s >= 30s")
-
-            if issues:
-                contract_failures += 1
-
-            pts_str = ""
-            if judge is not None and isinstance(answer, str) and isinstance(handoff, bool):
-                grade = await judge.generate_structured(
-                    system_instruction=_JUDGE_SYSTEM,
-                    prompt=(
-                        f"Question: {msg}\n"
-                        f"Expected handoff: {exp_handoff}\n"
-                        f"Expected answer: {expected}\n"
-                        f"Bot handoff: {handoff}\n"
-                        f"Bot answer: {answer}"
-                    ),
-                    response_model=JudgeGrade,
-                    thinking_level="minimal",
+                t_start = time.perf_counter()
+                resp = await client.post(
+                    "/chat",
+                    json={"source_id": source_id, "session_id": session_id, "message": msg},
                 )
-                total_points += grade.points
-                pts_str = f" | score={grade.points:+d} ({grade.verdict}: {grade.reason})"
-            else:
-                pts = 1 if (exp_handoff and handoff is True) else (0 if exp_handoff != handoff else 2)
-                total_points += pts
-                pts_str = f" | handoff_match={exp_handoff == handoff}"
+                elapsed = time.perf_counter() - t_start
 
-            flag = "OK" if (handoff == exp_handoff and not issues) else "CHECK"
-            print(f"#{no:02d} [{flag}] ({elapsed:.2f}s) session={session_id} Q: {msg}")
-            print(f"     Bot (handoff={handoff}): {answer}")
-            print(f"     Exp (handoff={exp_handoff}): {expected}{pts_str}")
-            if issues:
-                print(f"     Contract issues: {', '.join(issues)}")
+                if resp.status_code != 200:
+                    contract_failures += 1
+                    print(f"#{no:02d} [HTTP {resp.status_code}] ({elapsed:.2f}s) {msg}")
+                    continue
+
+                data = resp.json()
+                answer = data.get("answer")
+                handoff = data.get("handoff")
+
+                issues: list[str] = []
+                if set(data.keys()) != {"answer", "handoff"}:
+                    issues.append(f"unexpected keys {list(data.keys())}")
+                if not isinstance(answer, str) or not answer:
+                    issues.append("answer must be non-empty str")
+                elif len(answer) > 1000:
+                    issues.append(f"answer len {len(answer)} > 1000")
+                if isinstance(answer, str) and ("**" in answer or "```" in answer):
+                    issues.append("markdown detected in answer")
+                if not isinstance(handoff, bool):
+                    issues.append(f"handoff is not bool: {type(handoff).__name__}")
+                if elapsed >= 30.0:
+                    issues.append(f"timeout {elapsed:.2f}s >= 30s")
+
+                if issues:
+                    contract_failures += 1
+
+                pts_str = ""
+                if judge is not None and isinstance(answer, str) and isinstance(handoff, bool):
+                    grade = await judge.generate_structured(
+                        system_instruction=_JUDGE_SYSTEM,
+                        prompt=(
+                            f"Question: {msg}\n"
+                            f"Expected handoff: {exp_handoff}\n"
+                            f"Expected answer: {expected}\n"
+                            f"Bot handoff: {handoff}\n"
+                            f"Bot answer: {answer}"
+                        ),
+                        response_model=JudgeGrade,
+                        thinking_level="minimal",
+                    )
+                    total_points += grade.points
+                    pts_str = f" | score={grade.points:+d} ({grade.verdict}: {grade.reason})"
+                else:
+                    pts = 1 if (exp_handoff and handoff is True) else (0 if exp_handoff != handoff else 2)
+                    total_points += pts
+                    pts_str = f" | handoff_match={exp_handoff == handoff}"
+
+                flag = "OK" if (handoff == exp_handoff and not issues) else "CHECK"
+                print(f"#{no:02d} [{flag}] ({elapsed:.2f}s) session={session_id} Q: {msg}")
+                print(f"     Bot (handoff={handoff}): {answer}")
+                print(f"     Exp (handoff={exp_handoff}): {expected}{pts_str}")
+                if issues:
+                    print(f"     Contract issues: {', '.join(issues)}")
+
+                if delay_seconds > 0:
+                    await asyncio.sleep(delay_seconds)
+    finally:
+        if app is not None:
+            await app.state.container.db_manager.close_all()
 
     print(f"\nSummary: score={total_points}/{max_points}, contract_failures={contract_failures}")
     return 1 if contract_failures else 0
@@ -165,6 +177,8 @@ def main() -> None:
     parser.add_argument("--base-url", default=None, help="Running server base URL.")
     parser.add_argument("--in-process", action="store_true", help="Run against FastAPI app in-process.")
     parser.add_argument("--judge", action="store_true", help="Use configured LLM to grade answers.")
+    parser.add_argument("--delay", type=float, default=0.0, help="Delay in seconds between requests.")
+    parser.add_argument("--limit", type=int, default=None, help="Run only the first N examples.")
     args = parser.parse_args()
 
     code = asyncio.run(
@@ -174,6 +188,8 @@ def main() -> None:
             base_url=args.base_url,
             in_process=args.in_process,
             use_judge=args.judge,
+            delay_seconds=args.delay,
+            limit=args.limit,
         )
     )
     raise SystemExit(code)

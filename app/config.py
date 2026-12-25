@@ -27,6 +27,7 @@ class Settings(BaseSettings):
 
     llm_api_key: str = ""
     llm_model: str = ""
+    llm_fallback_models: str = ""
     llm_base_url: str = ""
 
     database_url: str = ""

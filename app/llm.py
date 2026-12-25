@@ -119,12 +119,21 @@ class GeminiLLMClient:
 class OpenAICompatibleLLMClient:
     """Async client for OpenRouter, OpenAI, Groq, or any OpenAI-compatible chat completions API."""
 
-    def __init__(self, *, api_keys: list[str], model: str, base_url: str, timeout: float) -> None:
+    def __init__(
+        self,
+        *,
+        api_keys: list[str],
+        model: str,
+        base_url: str,
+        timeout: float,
+        fallback_models: list[str] | None = None,
+    ) -> None:
         if not api_keys:
             raise LLMError("API key is not configured for OpenAI-compatible provider.")
         self._api_keys = api_keys
         self._key_idx = 0
         self._default_model = model
+        self._fallback_models = [m for m in (fallback_models or []) if m and m != model]
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
 
@@ -137,54 +146,69 @@ class OpenAICompatibleLLMClient:
         model_override: str | None = None,
         thinking_level: str = "low",
     ) -> T:
+        import asyncio
+
         del thinking_level
-        model = model_override or self._default_model
-        schema_json = json.dumps(response_model.model_json_schema(), indent=2)
+        primary = model_override or self._default_model
+        candidate_models = [primary] + [m for m in self._fallback_models if m != primary]
+        schema_json = json.dumps(response_model.model_json_schema(), separators=(",", ":"))
         sys_msg = (
             f"{system_instruction}\n\n"
             f"Respond ONLY with valid JSON matching this JSON Schema:\n{schema_json}"
         )
-        payload = {
-            "model": model,
-            "temperature": 0.0,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": sys_msg},
-                {"role": "user", "content": prompt},
-            ],
-        }
 
         last_exc: Exception | None = None
         total_keys = len(self._api_keys)
         async with httpx.AsyncClient(timeout=self._timeout) as client:
-            for offset in range(total_keys):
-                idx = (self._key_idx + offset) % total_keys
-                headers = {
-                    "Authorization": f"Bearer {self._api_keys[idx]}",
-                    "Content-Type": "application/json",
+            for model in candidate_models:
+                payload = {
+                    "model": model,
+                    "temperature": 0.0,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": sys_msg},
+                        {"role": "user", "content": prompt},
+                    ],
                 }
-                try:
-                    resp = await client.post(
-                        f"{self._base_url}/chat/completions",
-                        headers=headers,
-                        json=payload,
-                    )
-                    if resp.status_code == 429 and total_keys > 1:
-                        logger.warning("API key slot %d rate-limited (429); rotating.", idx)
-                        last_exc = httpx.HTTPStatusError("429", request=resp.request, response=resp)
-                        continue
-                    resp.raise_for_status()
-                    data = resp.json()
-                    self._key_idx = idx
-                    raw_text = data["choices"][0]["message"]["content"]
-                    return response_model.model_validate_json(_extract_json_text(raw_text))
-                except Exception as exc:
-                    last_exc = exc
-                    if offset < total_keys - 1 and "429" in str(exc):
-                        continue
-                    raise LLMError(f"LLM API request failed: {exc}") from exc
+                for offset in range(total_keys):
+                    idx = (self._key_idx + offset) % total_keys
+                    headers = {
+                        "Authorization": f"Bearer {self._api_keys[idx]}",
+                        "Content-Type": "application/json",
+                    }
+                    for retry in range(2):
+                        try:
+                            resp = await client.post(
+                                f"{self._base_url}/chat/completions",
+                                headers=headers,
+                                json=payload,
+                            )
+                            if resp.status_code == 429:
+                                last_exc = httpx.HTTPStatusError("429", request=resp.request, response=resp)
+                                retry_after = resp.headers.get("retry-after")
+                                wait_s = float(retry_after) if retry_after and retry_after.replace(".", "", 1).isdigit() else 1.5
+                                if offset < total_keys - 1:
+                                    logger.warning("Rate limited (429) on key %d; rotating.", idx)
+                                    break
+                                if model != candidate_models[-1]:
+                                    logger.warning("Rate limited (429) on model %s; trying fallback.", model)
+                                    break
+                                if retry == 0 and wait_s <= 6.0:
+                                    await asyncio.sleep(wait_s)
+                                    continue
+                                break
+                            resp.raise_for_status()
+                            data = resp.json()
+                            self._key_idx = idx
+                            raw_text = data["choices"][0]["message"]["content"]
+                            return response_model.model_validate_json(_extract_json_text(raw_text))
+                        except Exception as exc:
+                            last_exc = exc
+                            if offset < total_keys - 1 and "429" in str(exc):
+                                break
+                            raise LLMError(f"LLM API request failed: {exc}") from exc
 
-        raise LLMError(f"All API keys failed: {last_exc}")
+        raise LLMError(f"All LLM attempts failed: {last_exc}")
 
 
 def build_llm_client(settings: Settings) -> LLMClient:
@@ -215,11 +239,16 @@ def build_llm_client(settings: Settings) -> LLMClient:
 
     if provider == "groq":
         keys = _split_keys(settings.llm_api_key)
+        fallbacks = _split_keys(settings.llm_fallback_models) or [
+            "qwen/qwen3.8-27b",
+            "openai/gpt-oss-20b",
+        ]
         return OpenAICompatibleLLMClient(
             api_keys=keys,
             model=settings.llm_model or "openai/gpt-oss-120b",
             base_url=settings.llm_base_url or "https://api.groq.com/openai/v1",
             timeout=settings.llm_timeout_seconds,
+            fallback_models=fallbacks,
         )
 
     # openai_compatible
