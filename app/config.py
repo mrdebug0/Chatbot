@@ -30,13 +30,15 @@ class Settings(BaseSettings):
     sql_default_limit: int = 50
     sql_max_limit: int = 200
     sql_timeout_ms: int = 5000
+    max_sql_steps: int = 4
     max_sql_retries: int = 2
 
-    schema_cache_ttl_seconds: int = 300
+    schema_cache_ttl_seconds: int = 600
     session_ttl_seconds: int = 3600
     session_max_turns: int = 10
 
-    llm_timeout_seconds: float = 30.0
+    llm_timeout_seconds: float = 20.0
+    chat_timeout_seconds: float = 26.0
     log_level: str = "INFO"
 
 

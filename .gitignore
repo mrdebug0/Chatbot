@@ -20,6 +20,7 @@ env/
 *.db
 *.sqlite
 *.sqlite3
+case_files/
 
 # IDE
 .vscode/
