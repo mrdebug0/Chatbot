@@ -217,7 +217,7 @@ def build_llm_client(settings: Settings) -> LLMClient:
         keys = _split_keys(settings.llm_api_key)
         return OpenAICompatibleLLMClient(
             api_keys=keys,
-            model=settings.llm_model or "llama-3.3-70b-versatile",
+            model=settings.llm_model or "openai/gpt-oss-120b",
             base_url=settings.llm_base_url or "https://api.groq.com/openai/v1",
             timeout=settings.llm_timeout_seconds,
         )
