@@ -14,7 +14,13 @@ from app.db import DatabaseManager, dsn_fingerprint
 logger = logging.getLogger(__name__)
 
 _SENSITIVE_COL_RE = re.compile(
-    r"(password|passwd|secret|token|api_key|apikey|salt|hash|ssn|cvv|card_number|pin)",
+    r"(password|passwd|secret|token|api_key|apikey|salt|hash|ssn|cvv|card_number|pin|"
+    r"phone|mobile|email|address|dob|birth|aadhaar|pan_no|full_name|customer_name|first_name|last_name)",
+    re.IGNORECASE,
+)
+
+_PII_TABLE_RE = re.compile(
+    r"(customer|user|account|member|patient|employee|staff|lead|contact)",
     re.IGNORECASE,
 )
 
@@ -64,6 +70,7 @@ class TableInfo:
     approx_rows: int
     columns: list[ColumnInfo] = field(default_factory=list)
     sample_rows: list[dict[str, Any]] = field(default_factory=list)
+    is_small_reference: bool = False
 
     @property
     def qualified_name(self) -> str:
@@ -160,9 +167,13 @@ class DatabaseSchema:
         lines.append("\nTables:")
         for table in self.tables[:max_tables]:
             kind = "VIEW" if "VIEW" in table.table_type.upper() else "TABLE"
-            lines.append(
-                f"\n[{kind}] {table.qualified_name} (~{max(table.approx_rows, 0)} rows)"
-            )
+            if table.approx_rows > 0:
+                row_label = f"~{table.approx_rows} rows"
+            elif table.sample_rows:
+                row_label = "populated"
+            else:
+                row_label = "empty or stats unavailable"
+            lines.append(f"\n[{kind}] {table.qualified_name} ({row_label})")
             for col in table.columns:
                 flags: list[str] = []
                 if col.is_primary_key:
@@ -175,15 +186,27 @@ class DatabaseSchema:
                 type_str = col.udt_name if col.data_type == "USER-DEFINED" else col.data_type
                 line = f"  - {col.name}: {type_str}{flag_str}"
                 if col.distinct_values:
-                    vals = ", ".join(repr(v) for v in col.distinct_values[:12])
+                    vals = ", ".join(repr(v) for v in col.distinct_values[:15])
                     line += f" | values: {vals}"
                 lines.append(line)
 
             if table.sample_rows:
-                lines.append("  Sample rows:")
-                for row in table.sample_rows[:2]:
-                    compact = {k: _truncate_sample(v, 60) if v is not None else None for k, v in row.items()}
-                    lines.append(f"    {compact}")
+                if table.is_small_reference:
+                    lines.append("  Reference rows:")
+                    for row in table.sample_rows[:12]:
+                        compact = {
+                            k: _truncate_sample(v, 240) if v is not None else None
+                            for k, v in row.items()
+                        }
+                        lines.append(f"    {compact}")
+                else:
+                    lines.append("  Sample rows:")
+                    for row in table.sample_rows[:2]:
+                        compact = {
+                            k: _truncate_sample(v, 60) if v is not None else None
+                            for k, v in row.items()
+                        }
+                        lines.append(f"    {compact}")
 
         if len(self.tables) > max_tables:
             remaining = [t.qualified_name for t in self.tables[max_tables:]]
@@ -195,7 +218,7 @@ class DatabaseSchema:
 class SchemaIntrospector:
     """Introspects and TTL-caches PostgreSQL database schemas."""
 
-    def __init__(self, db_manager: DatabaseManager, ttl_seconds: int = 300) -> None:
+    def __init__(self, db_manager: DatabaseManager, ttl_seconds: int = 600) -> None:
         self._db = db_manager
         self._ttl = ttl_seconds
         self._cache: dict[str, DatabaseSchema] = {}
@@ -267,7 +290,7 @@ class SchemaIntrospector:
             FROM information_schema.table_constraints tc
             JOIN information_schema.key_column_usage kcu
                 ON tc.constraint_name = kcu.constraint_name
-                AND tc.table_schema = kcu.table_schema
+                AND tc.constraint_schema = kcu.constraint_schema
             WHERE tc.constraint_type = 'PRIMARY KEY'
               AND tc.table_schema NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
             LIMIT 1000
@@ -289,10 +312,10 @@ class SchemaIntrospector:
             FROM information_schema.table_constraints tc
             JOIN information_schema.key_column_usage kcu
                 ON tc.constraint_name = kcu.constraint_name
-                AND tc.table_schema = kcu.table_schema
+                AND tc.constraint_schema = kcu.constraint_schema
             JOIN information_schema.constraint_column_usage ccu
                 ON ccu.constraint_name = tc.constraint_name
-                AND ccu.constraint_schema = tc.table_schema
+                AND ccu.constraint_schema = tc.constraint_schema
             WHERE tc.constraint_type = 'FOREIGN KEY'
               AND tc.table_schema NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
             LIMIT 1000
@@ -348,7 +371,6 @@ class SchemaIntrospector:
                 )
             )
 
-        # Enrich with bounded sample rows and low-cardinality distinct values (parallel, capped)
         await self._enrich_samples(dsn, tables)
 
         return DatabaseSchema(
@@ -367,19 +389,27 @@ class SchemaIntrospector:
                 safe_cols = [c for c in table.columns if not _SENSITIVE_COL_RE.search(c.name)]
                 if not safe_cols:
                     return
+
+                is_pii_table = bool(_PII_TABLE_RE.search(table.table_name))
                 select_list = ", ".join(_quote_ident(c.name) for c in safe_cols[:25])
                 try:
+                    # Fetch up to 13 rows to detect tiny non-PII reference/policy/config tables
+                    probe_limit = 2 if is_pii_table else 13
                     sample_res = await self._db.execute_readonly(
                         dsn,
-                        f"SELECT {select_list} FROM {q_table} LIMIT 2",
+                        f"SELECT {select_list} FROM {q_table} LIMIT {probe_limit}",
                         timeout_ms=2000,
-                        max_rows=2,
+                        max_rows=probe_limit,
                     )
-                    table.sample_rows = sample_res.rows
+                    if not is_pii_table and 1 <= len(sample_res.rows) <= 12:
+                        table.is_small_reference = True
+                        table.approx_rows = len(sample_res.rows)
+                        table.sample_rows = sample_res.rows
+                    elif not is_pii_table:
+                        table.sample_rows = sample_res.rows[:2]
                 except Exception as exc:
-                    logger.debug("Sample rows skipped for %s: %s", table.qualified_name, exc)
+                    logger.debug("Sample rows skipped for %s: %s", table.qualified_name, type(exc).__name__)
 
-                # Inspect distinct values for low-cardinality categorical/text columns
                 candidate_cols = [
                     c
                     for c in safe_cols
@@ -394,20 +424,20 @@ class SchemaIntrospector:
                                 f"SELECT DISTINCT sub.val FROM ("
                                 f"SELECT {q_col}::text AS val FROM {q_table} "
                                 f"WHERE {q_col} IS NOT NULL LIMIT 400"
-                                f") sub WHERE length(sub.val) <= 60 LIMIT 16"
+                                f") sub WHERE length(sub.val) <= 60 LIMIT 18"
                             ),
                             timeout_ms=1500,
-                            max_rows=16,
+                            max_rows=18,
                         )
                         vals = [str(r["val"]) for r in dist_res.rows if r.get("val") is not None]
-                        if 1 <= len(vals) <= 15:
+                        if 1 <= len(vals) <= 16:
                             col.distinct_values = vals
                     except Exception as exc:
                         logger.debug(
                             "Distinct values skipped for %s.%s: %s",
                             table.qualified_name,
                             col.name,
-                            exc,
+                            type(exc).__name__,
                         )
 
         await asyncio.gather(*(enrich_table(t) for t in tables[:30]))
