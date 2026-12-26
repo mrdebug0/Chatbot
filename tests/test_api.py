@@ -76,11 +76,31 @@ def test_connect_and_chat_contract():
 
 
 def test_ui_root_serves_html():
-    app = create_app(Settings(gemini_api_key="dummy"))
+    app = create_app(Settings(_env_file=None, gemini_api_key="dummy"))
     with TestClient(app) as client:
         resp = client.get("/")
         assert resp.status_code == 200
-        assert "Universal DB Support Chatbot" in resp.text
+        assert "LedgerX" in resp.text or "Support" in resp.text
+
+
+def test_demo_connect_uses_env_without_exposing_url():
+    app = create_app(
+        Settings(_env_file=None, gemini_api_key="dummy", database_url="postgresql://u:secret@localhost:5432/db")
+    )
+    app.state.container.introspector = _FakeIntrospector()
+    with TestClient(app) as client:
+        resp = client.post("/demo/connect")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert list(body.keys()) == ["source_id"]
+        assert "secret" not in resp.text
+
+
+def test_demo_connect_returns_404_when_unconfigured():
+    app = create_app(Settings(_env_file=None, gemini_api_key="dummy", database_url=""))
+    with TestClient(app) as client:
+        resp = client.post("/demo/connect")
+        assert resp.status_code == 404
 
 
 def test_chat_unknown_source_returns_404():

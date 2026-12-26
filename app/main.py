@@ -171,6 +171,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         source_id = await state.registry.register(db_url)
         return ConnectResponse(source_id=source_id)
 
+    @app.post("/demo/connect", response_model=ConnectResponse)
+    async def demo_connect() -> ConnectResponse:
+        db_url = cfg.database_url.strip()
+        if not db_url:
+            raise HTTPException(status_code=404, detail="No default DATABASE_URL configured.")
+        try:
+            await asyncio.wait_for(
+                state.introspector.get_schema(db_url),
+                timeout=50.0,
+            )
+        except Exception as exc:
+            logger.warning("Demo DB connection failed during /demo/connect: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=400,
+                detail="Failed to connect to the configured DATABASE_URL.",
+            ) from exc
+
+        source_id = await state.registry.register(db_url)
+        return ConnectResponse(source_id=source_id)
+
     @app.post("/chat", response_model=ChatResponse)
     async def chat(payload: ChatRequest) -> ChatResponse:
         db_url = await state.registry.get(payload.source_id)
