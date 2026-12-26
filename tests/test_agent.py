@@ -205,3 +205,49 @@ def test_agent_passes_conversation_history_for_followup():
     assert res2.handoff is False
     assert "19,999" in res2.answer
     assert "sofas?" in llm.prompts[2]
+
+
+def test_agent_rejects_ungrounded_respond_without_sql():
+    settings = Settings(gemini_api_key="test-key", max_sql_steps=4)
+    db = FakeDBManager(
+        [
+            QueryResult(
+                columns=["name", "price"],
+                rows=[{"name": "Rang Cushion Cover", "price": 429}],
+                row_count=1,
+                truncated=False,
+            )
+        ]
+    )
+    llm = FakeLLMClient(
+        [
+            AgentStep(
+                standalone_question="Show me your cheapest active item",
+                action="respond",
+                answer="Cushion Cover is Rs 199.",
+            ),
+            AgentStep(
+                standalone_question="Show me your cheapest active item",
+                action="run_sql",
+                sql="SELECT name, price FROM products ORDER BY price ASC LIMIT 1",
+            ),
+            AgentStep(
+                standalone_question="Show me your cheapest active item",
+                action="respond",
+                answer="The cheapest active item is Rang Cushion Cover at Rs 429.",
+            ),
+        ]
+    )
+    agent = SupportAgent(settings, db, FakeIntrospector(_sample_schema()), llm, ConversationMemory())
+
+    res = asyncio.run(
+        agent.answer_message(
+            db_url="postgresql://localhost/test",
+            message="Show me your cheapest active item",
+            session_id="s4",
+        )
+    )
+
+    assert res.handoff is False
+    assert "429" in res.answer
+    assert len(res.sql_queries) == 1

@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -85,6 +86,16 @@ RULES:
    - When a question combines an item/order with a business rule (returns, cancellation, warranty, delivery, EMI), check BOTH the transactional table AND any policy/FAQ/rules data.
    - On SQL error or 0 rows from strict filters, retry with a broader ILIKE / LEFT JOIN query.
 5. OUTPUT: Plain text ONLY in "answer" (NO markdown **, *, #, `, or bullet symbols), <= 1000 characters."""
+
+
+_GREETING_RE = re.compile(
+    r"^\s*(?:hi|hello|hey|hii+|namaste|good\s+(?:morning|afternoon|evening)|thanks?|thank\s+you|ok|okay|bye)[!.,?\s]*$",
+    re.IGNORECASE,
+)
+
+
+def _has_successful_query(observations: list[dict[str, Any]]) -> bool:
+    return any("rows" in obs for obs in observations)
 
 
 def _format_history(turns: list[Turn]) -> str:
@@ -214,6 +225,21 @@ class SupportAgent:
                 )
 
             if step.action == "respond":
+                if not _has_successful_query(observations) and not _GREETING_RE.match(message):
+                    # Prevent answering from memory/guessing without querying PostgreSQL first
+                    if remaining_queries > 0:
+                        observations.append(
+                            {
+                                "error": (
+                                    "You MUST run a PostgreSQL SELECT query (action='run_sql') to verify facts "
+                                    "before answering. Do not answer from memory or guess. If the schema has no "
+                                    "relevant table/column for this question, use action='handoff'."
+                                )
+                            }
+                        )
+                        continue
+                    break
+
                 reply = step.answer.strip()
                 if not reply:
                     reply = "Let me connect you with a human team member who can help you with this."
