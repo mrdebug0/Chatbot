@@ -75,6 +75,14 @@ def test_connect_and_chat_contract():
         assert "71,459" in chat_body["answer"]
 
 
+def test_ui_root_serves_html():
+    app = create_app(Settings(gemini_api_key="dummy"))
+    with TestClient(app) as client:
+        resp = client.get("/")
+        assert resp.status_code == 200
+        assert "Universal DB Support Chatbot" in resp.text
+
+
 def test_chat_unknown_source_returns_404():
     app = create_app(Settings(gemini_api_key="dummy"))
     with TestClient(app) as client:

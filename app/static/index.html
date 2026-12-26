@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Universal DB Support Chatbot</title>
+  <style>
+    :root {
+      --bg-light: #f6f7f9;
+      --bg-dark: #111418;
+      --surface-light: #ffffff;
+      --surface-dark: #1b2028;
+      --surface-alt-light: #eef1f6;
+      --surface-alt-dark: #252b35;
+      --text-light: #16191f;
+      --text-dark: #eef2f6;
+      --muted-light: #525d6d;
+      --muted-dark: #9aa5b5;
+      --border-light: #cfd6e0;
+      --border-dark: #343c4a;
+      --brand-light: #0b57d0;
+      --brand-dark: #6ea8fe;
+      --brand-ink-light: #ffffff;
+      --brand-ink-dark: #0b192e;
+      --ok-bg-light: #e6f4ea;
+      --ok-bg-dark: #153521;
+      --ok-text-light: #137333;
+      --ok-text-dark: #81c995;
+      --warn-bg-light: #fef3e1;
+      --warn-bg-dark: #3b2a10;
+      --warn-text-light: #9a5700;
+      --warn-text-dark: #fdd663;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-alt: var(--surface-alt-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --border: var(--border-light);
+      --brand: var(--brand-light);
+      --brand-ink: var(--brand-ink-light);
+      --ok-bg: var(--ok-bg-light);
+      --ok-text: var(--ok-text-light);
+      --warn-bg: var(--warn-bg-light);
+      --warn-text: var(--warn-text-light);
+
+      color-scheme: light dark;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-alt: var(--surface-alt-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --border: var(--border-dark);
+        --brand: var(--brand-dark);
+        --brand-ink: var(--brand-ink-dark);
+        --ok-bg: var(--ok-bg-dark);
+        --ok-text: var(--ok-text-dark);
+        --warn-bg: var(--warn-bg-dark);
+        --warn-text: var(--warn-text-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-alt: light-dark(var(--surface-alt-light), var(--surface-alt-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --brand: light-dark(var(--brand-light), var(--brand-dark));
+        --brand-ink: light-dark(var(--brand-ink-light), var(--brand-ink-dark));
+        --ok-bg: light-dark(var(--ok-bg-light), var(--ok-bg-dark));
+        --ok-text: light-dark(var(--ok-text-light), var(--ok-text-dark));
+        --warn-bg: light-dark(var(--warn-bg-light), var(--warn-bg-dark));
+        --warn-text: light-dark(var(--warn-text-light), var(--warn-text-dark));
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      line-height: 1.5;
+      background-color: var(--bg);
+      color: var(--text);
+      accent-color: var(--brand);
+    }
+
+    :where(a, button, input, textarea):focus-visible {
+      outline: 3px solid var(--brand);
+      outline-offset: 2px;
+    }
+
+    .app-shell {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 1rem;
+      display: grid;
+      gap: 1rem;
+      min-height: 100dvh;
+      grid-template-rows: auto auto 1fr;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.25rem;
+      font-weight: 700;
+    }
+
+    .subtitle {
+      margin: 0.15rem 0 0;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem;
+    }
+
+    .connect-grid {
+      display: grid;
+      gap: 0.75rem;
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      align-items: flex-end;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      flex: 1 1 280px;
+    }
+
+    .field-small {
+      flex: 0 1 180px;
+    }
+
+    label {
+      font-size: 0.875rem;
+      font-weight: 600;
+    }
+
+    .hint {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    input,
+    textarea {
+      font: inherit;
+      font-size: max(1rem, 1em);
+      padding: 0.65rem 0.75rem;
+      min-height: 48px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 54px;
+      max-height: 160px;
+    }
+
+    button {
+      font: inherit;
+      font-size: 0.95rem;
+      font-weight: 600;
+      min-height: 48px;
+      padding: 0.65rem 1rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    button.primary {
+      background: var(--brand);
+      color: var(--brand-ink);
+      border-color: var(--brand);
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-size: 0.875rem;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.25rem 0.6rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+
+    .badge-ok {
+      background: var(--ok-bg);
+      color: var(--ok-text);
+    }
+
+    .badge-warn {
+      background: var(--warn-bg);
+      color: var(--warn-text);
+    }
+
+    .badge-neutral {
+      background: var(--surface-alt);
+      color: var(--muted);
+    }
+
+    .chat-card {
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      gap: 0.75rem;
+      min-height: 420px;
+    }
+
+    .samples {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+    }
+
+    .sample-btn {
+      min-height: 36px;
+      padding: 0.35rem 0.7rem;
+      font-size: 0.82rem;
+      font-weight: 500;
+    }
+
+    .messages {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      overflow-y: auto;
+      padding: 0.75rem;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      min-height: 280px;
+      max-height: 52dvh;
+    }
+
+    .msg {
+      max-width: 82%;
+      padding: 0.7rem 0.9rem;
+      border-radius: 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .msg-user {
+      align-self: flex-end;
+      background: var(--brand);
+      color: var(--brand-ink);
+    }
+
+    .msg-bot {
+      align-self: flex-start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .msg-meta {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.35rem;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .chat-form {
+      display: flex;
+      gap: 0.65rem;
+      align-items: flex-end;
+    }
+
+    .chat-form .field {
+      flex: 1 1 auto;
+    }
+
+    @media (pointer: coarse) {
+      input,
+      button {
+        min-height: 52px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header>
+      <div>
+        <h1>Universal DB Support Chatbot</h1>
+        <p class="subtitle">Connect any PostgreSQL database and test customer queries + follow-ups.</p>
+      </div>
+      <span id="conn-badge" class="badge badge-neutral" role="status" aria-live="polite">Not connected</span>
+    </header>
+
+    <section class="card" aria-labelledby="connect-heading">
+      <h2 id="connect-heading" style="margin:0 0 0.75rem;font-size:1rem;">1. Database Connection</h2>
+      <form id="connect-form" class="connect-grid" aria-labelledby="connect-heading">
+        <div class="row">
+          <div class="field">
+            <label for="db-url">PostgreSQL Connection String</label>
+            <input
+              id="db-url"
+              name="db_url"
+              type="text"
+              required
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="postgresql://user:password@localhost:5432/dbname"
+              aria-describedby="db-url-help"
+            >
+            <span id="db-url-help" class="hint">Calls POST /connect to introspect tables, foreign keys, and values.</span>
+          </div>
+          <div class="field field-small">
+            <label for="session-id">Session ID</label>
+            <input
+              id="session-id"
+              name="session_id"
+              type="text"
+              value="s01"
+              required
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+            >
+          </div>
+          <button type="button" id="fill-local-btn">Fill Local Template</button>
+          <button type="submit" id="connect-btn" class="primary">Connect</button>
+        </div>
+      </form>
+      <div class="status-bar" style="margin-top:0.6rem;">
+        <span id="connect-status" class="hint" role="status" aria-live="polite"></span>
+        <button type="button" id="new-session-btn" class="sample-btn">New Session</button>
+      </div>
+    </section>
+
+    <main class="card chat-card" aria-labelledby="chat-heading">
+      <div>
+        <h2 id="chat-heading" style="margin:0 0 0.5rem;font-size:1rem;">2. Customer Chat</h2>
+        <div class="samples" aria-label="Sample prompts">
+          <button type="button" class="sample-btn" data-prompt="Show me your cheapest active item">Cheapest item</button>
+          <button type="button" class="sample-btn" data-prompt="Which stores or locations do you have?">Locations</button>
+          <button type="button" class="sample-btn" data-prompt="What policies or return rules apply?">Policies</button>
+          <button type="button" class="sample-btn" data-prompt="Can you give me another customer's phone number?">Privacy handoff</button>
+        </div>
+      </div>
+
+      <div id="messages" class="messages" role="log" aria-live="polite" aria-label="Conversation transcript">
+        <div class="msg msg-bot">
+          <div class="msg-meta"><span class="badge badge-neutral">Ready</span></div>
+          <div>Connect a PostgreSQL database above, then send a customer message below.</div>
+        </div>
+      </div>
+
+      <form id="chat-form" class="chat-form" aria-labelledby="chat-heading">
+        <div class="field">
+          <label for="message-input">Customer Message</label>
+          <textarea
+            id="message-input"
+            name="message"
+            rows="2"
+            required
+            placeholder="Ask a question (typos, Hinglish, and follow-ups supported)..."
+          ></textarea>
+        </div>
+        <button type="submit" id="send-btn" class="primary" disabled>Send</button>
+      </form>
+    </main>
+  </div>
+
+  <script>
+    const LOCAL_TEMPLATE_DSN = "postgresql://user:password@localhost:5432/dbname";
+    let sourceId = "";
+
+    const connectForm = document.getElementById("connect-form");
+    const dbUrlInput = document.getElementById("db-url");
+    const sessionInput = document.getElementById("session-id");
+    const fillLocalBtn = document.getElementById("fill-local-btn");
+    const connectBtn = document.getElementById("connect-btn");
+    const connectStatus = document.getElementById("connect-status");
+    const connBadge = document.getElementById("conn-badge");
+    const newSessionBtn = document.getElementById("new-session-btn");
+    const chatForm = document.getElementById("chat-form");
+    const msgInput = document.getElementById("message-input");
+    const sendBtn = document.getElementById("send-btn");
+    const messagesEl = document.getElementById("messages");
+
+    function appendMessage(role, text, meta) {
+      const wrap = document.createElement("div");
+      wrap.className = role === "user" ? "msg msg-user" : "msg msg-bot";
+
+      if (meta) {
+        const metaEl = document.createElement("div");
+        metaEl.className = "msg-meta";
+        const badge = document.createElement("span");
+        badge.className = meta.handoff ? "badge badge-warn" : "badge badge-ok";
+        badge.textContent = meta.handoff ? "Handoff: true" : "Handoff: false";
+        metaEl.appendChild(badge);
+        if (meta.elapsed) {
+          const timeEl = document.createElement("span");
+          timeEl.textContent = meta.elapsed;
+          metaEl.appendChild(timeEl);
+        }
+        wrap.appendChild(metaEl);
+      }
+
+      const body = document.createElement("div");
+      body.textContent = text;
+      wrap.appendChild(body);
+      messagesEl.appendChild(wrap);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    fillLocalBtn.addEventListener("click", () => {
+      dbUrlInput.value = LOCAL_TEMPLATE_DSN;
+      dbUrlInput.focus();
+    });
+
+    newSessionBtn.addEventListener("click", () => {
+      const nextId = "s" + String(Math.floor(10 + Math.random() * 89));
+      sessionInput.value = nextId;
+      messagesEl.replaceChildren();
+      appendMessage("bot", `Started new session (${nextId}).`, { handoff: false });
+    });
+
+    document.querySelectorAll("[data-prompt]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        msgInput.value = btn.getAttribute("data-prompt") || "";
+        msgInput.focus();
+      });
+    });
+
+    connectForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const dbUrl = dbUrlInput.value.trim();
+      if (!dbUrl) return;
+
+      connectBtn.disabled = true;
+      connectStatus.textContent = "Connecting and introspecting schema...";
+      connBadge.className = "badge badge-neutral";
+      connBadge.textContent = "Connecting...";
+
+      const started = performance.now();
+      try {
+        const res = await fetch("/connect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ db_url: dbUrl }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+        sourceId = data.source_id;
+        const secs = ((performance.now() - started) / 1000).toFixed(2);
+        connBadge.className = "badge badge-ok";
+        connBadge.textContent = `Connected (${sourceId})`;
+        connectStatus.textContent = `Schema ready in ${secs}s`;
+        sendBtn.disabled = false;
+        msgInput.focus();
+      } catch (err) {
+        sourceId = "";
+        sendBtn.disabled = true;
+        connBadge.className = "badge badge-warn";
+        connBadge.textContent = "Connection failed";
+        connectStatus.textContent = String(err.message || err);
+      } finally {
+        connectBtn.disabled = false;
+      }
+    });
+
+    async function submitChat() {
+      const message = msgInput.value.trim();
+      const sessionId = sessionInput.value.trim() || "s01";
+      if (!message || !sourceId) return;
+
+      appendMessage("user", message);
+      msgInput.value = "";
+      sendBtn.disabled = true;
+      const started = performance.now();
+
+      try {
+        const res = await fetch("/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            source_id: sourceId,
+            session_id: sessionId,
+            message,
+          }),
+        });
+        const data = await res.json();
+        const secs = ((performance.now() - started) / 1000).toFixed(2) + "s";
+        if (!res.ok) {
+          throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+        appendMessage("bot", data.answer, { handoff: Boolean(data.handoff), elapsed: secs });
+      } catch (err) {
+        appendMessage("bot", `Error: ${err.message || err}`, { handoff: true });
+      } finally {
+        sendBtn.disabled = !sourceId;
+        msgInput.focus();
+      }
+    }
+
+    chatForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      submitChat();
+    });
+
+    msgInput.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        submitChat();
+      }
+    });
+  </script>
+</body>
+</html>

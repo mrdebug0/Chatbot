@@ -188,23 +188,14 @@ class DatabaseSchema:
 
             lines.append(f"[{kind}] {table.qualified_name} ({row_label}): " + ", ".join(col_parts))
 
-            if table.sample_rows:
-                if table.is_small_reference:
-                    for row in table.sample_rows[:12]:
-                        vals_str = ", ".join(
-                            f"{k}={_truncate_sample(v, 200)}"
-                            for k, v in row.items()
-                            if v is not None
-                        )
-                        lines.append(f"  ref: {vals_str}")
-                else:
-                    row = table.sample_rows[0]
+            if table.sample_rows and table.is_small_reference:
+                for row in table.sample_rows[:12]:
                     vals_str = ", ".join(
-                        f"{k}={_truncate_sample(v, 45)}"
+                        f"{k}={_truncate_sample(v, 200)}"
                         for k, v in row.items()
                         if v is not None
                     )
-                    lines.append(f"  ex: {vals_str}")
+                    lines.append(f"  ref: {vals_str}")
 
         if len(self.tables) > max_tables:
             remaining = [t.qualified_name for t in self.tables[max_tables:]]

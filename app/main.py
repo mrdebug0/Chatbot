@@ -7,8 +7,10 @@ import logging
 import re
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from app.agent import SupportAgent
@@ -141,6 +143,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.container = state
+    ui_path = Path(__file__).resolve().parent / "static" / "index.html"
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index() -> HTMLResponse:
+        return HTMLResponse(ui_path.read_text(encoding="utf-8"))
 
     @app.get("/health")
     async def health() -> dict[str, str]:
