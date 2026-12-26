@@ -24,3 +24,4 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 python scripts/load_excel.py case_files/grihasta_practice_data.xlsx --db-url "$DATABASE_URL" --schema-sql case_files/practice_schema.sql
 python scripts/eval_examples.py --db-url "$DATABASE_URL" --in-process --judge
 ```
+# Chatbot
